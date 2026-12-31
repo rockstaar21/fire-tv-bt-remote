@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Fire TV BT Remote</string>
+    <string name="connect">Pair / Connect</string>
+    <string name="ok">OK</string>
+    <string name="back">Back</string>
+    <string name="home">Home</string>
+    <string name="menu">Menu</string>
+    <string name="type_hint">TV par type karo...</string>
+    <string name="send">Send</string>
+    <string name="ready">READY</string>
+</resources>
