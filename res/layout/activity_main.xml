@@ -75,43 +75,57 @@
             </LinearLayout>
         </LinearLayout>
 
+        <!-- Live Bluetooth Diagnostic Strip -->
+        <TextView
+            android:id="@+id/live_diag"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:gravity="center"
+            android:singleLine="true"
+            android:text="HID: -- · Vis: -- · v1.2"
+            android:textColor="@color/text_muted"
+            android:textSize="11sp" />
+
         <!-- Utility Row -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="10dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <ImageButton
                 android:id="@+id/btn_power"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
                 android:background="@drawable/btn_power_bg"
                 android:contentDescription="Power"
-                android:padding="13dp"
+                android:padding="12dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_power" />
 
             <ImageButton
                 android:id="@+id/btn_keyboard"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="12dp"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:layout_marginStart="10dp"
                 android:background="@drawable/btn_round_bg"
                 android:contentDescription="Keyboard"
-                android:padding="13dp"
+                android:padding="12dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_keyboard" />
 
             <ImageButton
                 android:id="@+id/btn_search"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="12dp"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:layout_marginStart="10dp"
                 android:background="@drawable/btn_round_bg"
                 android:contentDescription="Search"
-                android:padding="13dp"
+                android:padding="12dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_search" />
 
@@ -121,15 +135,31 @@
                 android:layout_weight="1" />
 
             <Button
+                android:id="@+id/btn_scan"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:background="@drawable/btn_amber_bg"
+                android:minWidth="0dp"
+                android:paddingLeft="12dp"
+                android:paddingRight="12dp"
+                android:stateListAnimator="@null"
+                android:text="Scan TV"
+                android:textAllCaps="false"
+                android:textColor="#141210"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <Button
                 android:id="@+id/btn_discover"
                 android:layout_width="wrap_content"
-                android:layout_height="38dp"
+                android:layout_height="36dp"
+                android:layout_marginStart="6dp"
                 android:background="@drawable/bg_well_pill"
                 android:minWidth="0dp"
-                android:paddingLeft="14dp"
-                android:paddingRight="14dp"
+                android:paddingLeft="11dp"
+                android:paddingRight="11dp"
                 android:stateListAnimator="@null"
-                android:text="Pair Mode"
+                android:text="Pair"
                 android:textAllCaps="false"
                 android:textColor="@color/accent_amber"
                 android:textSize="12sp" />

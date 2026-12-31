@@ -18,7 +18,7 @@ import java.util.concurrent.Executors;
 
 /**
  * Manages BluetoothHidDevice registration, Fire TV pairing/connection,
- * and sequential press/release HID input reports.
+ * phone-side discovery helpers, and sequential press/release HID input reports.
  */
 public final class BluetoothHidController {
 
@@ -41,6 +41,7 @@ public final class BluetoothHidController {
     private BluetoothAdapter adapter;
     private BluetoothHidDevice hidDevice;
     private BluetoothDevice connectedDevice;
+    private BluetoothDevice pendingBondDevice;
     private boolean appRegistered = false;
     private int connectionState = STATE_DISCONNECTED;
     private boolean proxyRequested = false;
@@ -53,6 +54,10 @@ public final class BluetoothHidController {
         this.listener = listener;
         BluetoothManager mgr = (BluetoothManager) appContext.getSystemService(Context.BLUETOOTH_SERVICE);
         this.adapter = mgr != null ? mgr.getAdapter() : null;
+    }
+
+    public BluetoothAdapter getAdapter() {
+        return adapter;
     }
 
     public boolean isBluetoothSupported() {
@@ -129,10 +134,29 @@ public final class BluetoothHidController {
         }
     }
 
+    public void reRegisterHid() {
+        if (hidDevice == null) {
+            start();
+            return;
+        }
+        try {
+            if (appRegistered) {
+                hidDevice.unregisterApp();
+                appRegistered = false;
+            }
+        } catch (SecurityException ignored) {
+        }
+        mainHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                registerHidApp();
+            }
+        }, 350);
+    }
+
     private void registerHidApp() {
         if (hidDevice == null) return;
         try {
-            // Use SUBCLASS1_KEYBOARD to accurately match Keyboard + Consumer descriptor (no mouse report).
             BluetoothHidDeviceAppSdpSettings sdp = new BluetoothHidDeviceAppSdpSettings(
                     "Fire TV Remote",
                     "Bluetooth Keyboard Remote for Fire TV",
@@ -140,13 +164,81 @@ public final class BluetoothHidController {
                     BluetoothHidDevice.SUBCLASS1_KEYBOARD,
                     HidDescriptors.DESCRIPTOR
             );
-            // Passing null QoS improves compatibility across Samsung/Xiaomi/Realme/Vivo Android stacks.
             boolean sent = hidDevice.registerApp(sdp, null, null, callbackExecutor, hidCallback);
             if (!sent) {
                 notifyMessage("HID register failed. Bluetooth OFF/ON karke app dobara kholo.", true);
             }
         } catch (SecurityException se) {
             notifyMessage("Bluetooth permission missing hai.", true);
+        }
+    }
+
+    public boolean startDiscovery() {
+        if (adapter == null || !adapter.isEnabled()) return false;
+        try {
+            if (adapter.isDiscovering()) {
+                adapter.cancelDiscovery();
+            }
+            return adapter.startDiscovery();
+        } catch (SecurityException se) {
+            notifyMessage("Nearby devices (BLUETOOTH_SCAN) permission allow karo.", true);
+            return false;
+        }
+    }
+
+    public void cancelDiscovery() {
+        if (adapter == null) return;
+        try {
+            if (adapter.isDiscovering()) {
+                adapter.cancelDiscovery();
+            }
+        } catch (SecurityException ignored) {
+        }
+    }
+
+    public void pairAndConnect(BluetoothDevice device) {
+        if (device == null) return;
+        cancelDiscovery();
+        try {
+            int bondState = device.getBondState();
+            if (bondState == BluetoothDevice.BOND_BONDED) {
+                connectTo(device);
+                return;
+            }
+            pendingBondDevice = device;
+            notifyState(STATE_CONNECTING, getDeviceName(device));
+            boolean started = device.createBond();
+            if (started) {
+                notifyMessage("Pairing request bheji: " + getDeviceName(device) + " — TV/Phone par Pair dabao!", false);
+            } else {
+                pendingBondDevice = null;
+                notifyMessage("Pair request start nahi hui. BT Settings se pair karo.", true);
+                notifyState(STATE_DISCONNECTED, null);
+            }
+        } catch (SecurityException se) {
+            pendingBondDevice = null;
+            notifyMessage("Bluetooth permission allow karo.", true);
+        }
+    }
+
+    public void handleBondStateChanged(BluetoothDevice device, int bondState) {
+        if (device == null) return;
+        if (pendingBondDevice == null || !device.getAddress().equals(pendingBondDevice.getAddress())) {
+            return;
+        }
+        if (bondState == BluetoothDevice.BOND_BONDED) {
+            pendingBondDevice = null;
+            notifyMessage("Paired! Connecting to " + getDeviceName(device) + "...", false);
+            mainHandler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    connectTo(device);
+                }
+            }, 600);
+        } else if (bondState == BluetoothDevice.BOND_NONE) {
+            pendingBondDevice = null;
+            notifyMessage("Pairing fail ya cancel ho gayi.", true);
+            notifyState(STATE_DISCONNECTED, null);
         }
     }
 
@@ -166,6 +258,7 @@ public final class BluetoothHidController {
 
     public void connectTo(BluetoothDevice device) {
         if (device == null) return;
+        cancelDiscovery();
         if (hidDevice == null || !appRegistered) {
             notifyMessage("HID service ready nahi hai — Bluetooth ON karke retry karo.", true);
             start();
@@ -175,7 +268,7 @@ public final class BluetoothHidController {
             notifyState(STATE_CONNECTING, getDeviceName(device));
             boolean ok = hidDevice.connect(device);
             if (!ok) {
-                notifyMessage("Connect request fail hui. Fire TV par Bluetooth check karo.", true);
+                notifyMessage("Connect request fail hui. TV par Bluetooth check karo.", true);
                 notifyState(STATE_DISCONNECTED, null);
             }
         } catch (SecurityException se) {
@@ -273,6 +366,7 @@ public final class BluetoothHidController {
     }
 
     public void release() {
+        cancelDiscovery();
         try {
             if (hidDevice != null) {
                 if (appRegistered) {
@@ -287,13 +381,14 @@ public final class BluetoothHidController {
         }
         hidDevice = null;
         connectedDevice = null;
+        pendingBondDevice = null;
         appRegistered = false;
         proxyRequested = false;
         reportExecutor.shutdownNow();
         callbackExecutor.shutdownNow();
     }
 
-    private String getDeviceName(BluetoothDevice device) {
+    public String getDeviceName(BluetoothDevice device) {
         if (device == null) return null;
         try {
             String name = device.getName();
@@ -366,7 +461,6 @@ public final class BluetoothHidController {
                     notifyMessage("Connected: " + getDeviceName(pluggedDevice), false);
                 } else {
                     notifyState(STATE_DISCONNECTED, null);
-                    notifyMessage("Bluetooth Remote ready! Pair / Connect dabao.", false);
                 }
             } else {
                 connectedDevice = null;

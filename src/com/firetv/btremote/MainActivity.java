@@ -6,19 +6,25 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -28,8 +34,10 @@ import android.widget.Toast;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 public class MainActivity extends Activity implements BluetoothHidController.Listener {
 
@@ -43,18 +51,28 @@ public class MainActivity extends Activity implements BluetoothHidController.Lis
 
     private View statusDot;
     private TextView statusText;
+    private TextView liveDiag;
     private TextView activityLabel;
     private TextView activityTime;
     private LinearLayout keyboardDrawer;
     private EditText textInput;
 
+    // Live scan state
+    private final List<BluetoothDevice> foundDevices = new ArrayList<>();
+    private final Set<String> foundAddresses = new HashSet<>();
+    private ArrayAdapter<String> scanAdapter;
+    private AlertDialog scanDialog;
+    private boolean receiverRegistered = false;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setContentView(R.layout.activity_main);
 
         statusDot = findViewById(R.id.status_dot);
         statusText = findViewById(R.id.status_text);
+        liveDiag = findViewById(R.id.live_diag);
         activityLabel = findViewById(R.id.activity_label);
         activityTime = findViewById(R.id.activity_time);
         keyboardDrawer = findViewById(R.id.keyboard_drawer);
@@ -62,8 +80,10 @@ public class MainActivity extends Activity implements BluetoothHidController.Lis
 
         bt = new BluetoothHidController(this, this);
 
+        registerBtReceiver();
         wireButtons();
         ensurePermissionsAndStart();
+        updateLiveDiag();
     }
 
     @Override
@@ -72,31 +92,63 @@ public class MainActivity extends Activity implements BluetoothHidController.Lis
         if (hasBtPermissions() && bt.isBluetoothEnabled()) {
             bt.start();
         }
+        updateLiveDiag();
     }
 
     @Override
     protected void onDestroy() {
         repeatHandler.removeCallbacksAndMessages(null);
+        dismissScanDialog();
+        if (receiverRegistered) {
+            try {
+                unregisterReceiver(btReceiver);
+            } catch (IllegalArgumentException ignored) {
+            }
+            receiverRegistered = false;
+        }
         if (bt != null) {
             bt.release();
         }
         super.onDestroy();
     }
 
+    private void registerBtReceiver() {
+        if (receiverRegistered) return;
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(BluetoothDevice.ACTION_FOUND);
+        filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED);
+        filter.addAction(BluetoothAdapter.ACTION_SCAN_MODE_CHANGED);
+        filter.addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(btReceiver, filter, Context.RECEIVER_EXPORTED);
+        } else {
+            registerReceiver(btReceiver, filter);
+        }
+        receiverRegistered = true;
+    }
+
     private boolean hasBtPermissions() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             return checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-                    && checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED;
+                    && checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED
+                    && checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED;
         }
-        return true;
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
     private void ensurePermissionsAndStart() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasBtPermissions()) {
-            requestPermissions(new String[] {
-                    Manifest.permission.BLUETOOTH_CONNECT,
-                    Manifest.permission.BLUETOOTH_ADVERTISE
-            }, REQ_BT_PERMS);
+        if (!hasBtPermissions()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                requestPermissions(new String[] {
+                        Manifest.permission.BLUETOOTH_CONNECT,
+                        Manifest.permission.BLUETOOTH_ADVERTISE,
+                        Manifest.permission.BLUETOOTH_SCAN
+                }, REQ_BT_PERMS);
+            } else {
+                requestPermissions(new String[] {
+                        Manifest.permission.ACCESS_FINE_LOCATION
+                }, REQ_BT_PERMS);
+            }
             return;
         }
         if (!bt.isBluetoothSupported()) {
@@ -112,6 +164,7 @@ public class MainActivity extends Activity implements BluetoothHidController.Lis
             return;
         }
         bt.start();
+        updateLiveDiag();
     }
 
     @Override
@@ -120,9 +173,10 @@ public class MainActivity extends Activity implements BluetoothHidController.Lis
             if (hasBtPermissions()) {
                 ensurePermissionsAndStart();
             } else {
-                toast("Bluetooth permission zaroori hai.");
+                toast("Nearby Devices / Bluetooth permission Allow karo.");
                 setActivity("PERMISSION NEEDED");
             }
+            updateLiveDiag();
         }
     }
 
@@ -139,12 +193,13 @@ public class MainActivity extends Activity implements BluetoothHidController.Lis
             if (resultCode > 0) {
                 String myName = bt.getLocalDeviceName();
                 setActivity("VISIBLE: " + myName + " (" + resultCode + "s)");
-                toast("Fire TV par '" + myName + "' ya 'Fire TV Remote' select karo!");
+                toast("Fire TV par '" + myName + "' ya 'Fire TV Remote' dekho!");
             } else {
-                setActivity("PAIR MODE CANCELLED");
-                toast("Allow dabao taaki Fire TV ko phone dikh sake.");
+                setActivity("VISIBILITY CANCELLED");
+                toast("Allow dabao taaki phone visible ho.");
             }
         }
+        updateLiveDiag();
     }
 
     private void wireButtons() {
@@ -153,6 +208,14 @@ public class MainActivity extends Activity implements BluetoothHidController.Lis
             public void onClick(View v) {
                 haptic(v);
                 showConnectionDialog();
+            }
+        });
+
+        findViewById(R.id.btn_scan).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                haptic(v);
+                startScanDialog();
             }
         });
 
@@ -323,18 +386,125 @@ public class MainActivity extends Activity implements BluetoothHidController.Lis
     }
 
     private void requestDiscoverable() {
-        if (!hasBtPermissions()) {
+        if (!hasBtPermissions() || !bt.isBluetoothEnabled()) {
             ensurePermissionsAndStart();
             return;
         }
         bt.start();
         try {
             Intent discoverIntent = new Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE);
-            discoverIntent.putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120);
+            discoverIntent.putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300);
             startActivityForResult(discoverIntent, REQ_DISCOVERABLE);
         } catch (SecurityException se) {
             toast("Bluetooth permission allow karo.");
         }
+    }
+
+    private void openBluetoothSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
+        } catch (Exception e) {
+            toast("Settings -> Bluetooth kholo.");
+        }
+    }
+
+    private String formatDeviceRow(BluetoothDevice dev, boolean paired) {
+        String name = bt.getDeviceName(dev);
+        String addr = dev.getAddress();
+        String suffix = paired ? " [Paired]" : "";
+        if (name == null || name.equals(addr)) {
+            return addr + suffix;
+        }
+        return name + suffix + "\n" + addr;
+    }
+
+    private void addDeviceToScanList(BluetoothDevice dev, boolean paired) {
+        if (dev == null) return;
+        String addr = dev.getAddress();
+        if (addr == null || foundAddresses.contains(addr)) return;
+        foundAddresses.add(addr);
+
+        String name = bt.getDeviceName(dev);
+        String upper = name != null ? name.toUpperCase(Locale.US) : "";
+        boolean looksLikeFireTv = upper.contains("FIRE") || upper.contains("AFT")
+                || upper.contains("AMAZON") || upper.contains("TV");
+
+        String row = formatDeviceRow(dev, paired);
+        if (looksLikeFireTv) {
+            foundDevices.add(0, dev);
+            if (scanAdapter != null) scanAdapter.insert(row, 0);
+        } else {
+            foundDevices.add(dev);
+            if (scanAdapter != null) scanAdapter.add(row);
+        }
+    }
+
+    private void startScanDialog() {
+        if (!hasBtPermissions() || !bt.isBluetoothEnabled()) {
+            ensurePermissionsAndStart();
+            return;
+        }
+        bt.start();
+
+        foundDevices.clear();
+        foundAddresses.clear();
+        scanAdapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1);
+
+        // Pre-populate already paired devices at the top.
+        for (BluetoothDevice d : bt.getPairedDevices()) {
+            addDeviceToScanList(d, true);
+        }
+
+        dismissScanDialog();
+        scanDialog = new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Scanning nearby Bluetooth...")
+                .setAdapter(scanAdapter, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which >= 0 && which < foundDevices.size()) {
+                            bt.pairAndConnect(foundDevices.get(which));
+                        }
+                    }
+                })
+                .setPositiveButton("Rescan", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        startScanDialog();
+                    }
+                })
+                .setNeutralButton("BT Settings", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        openBluetoothSettings();
+                    }
+                })
+                .setNegativeButton("Close", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        bt.cancelDiscovery();
+                    }
+                })
+                .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                    @Override
+                    public void onCancel(DialogInterface dialog) {
+                        bt.cancelDiscovery();
+                    }
+                })
+                .show();
+
+        boolean started = bt.startDiscovery();
+        if (!started) {
+            scanDialog.setTitle("Scan failed — check permissions");
+        } else {
+            setActivity("SCANNING NEARBY BT...");
+        }
+    }
+
+    private void dismissScanDialog() {
+        if (scanDialog != null && scanDialog.isShowing()) {
+            scanDialog.dismiss();
+        }
+        scanDialog = null;
     }
 
     private void showConnectionDialog() {
@@ -346,21 +516,17 @@ public class MainActivity extends Activity implements BluetoothHidController.Lis
 
         final List<BluetoothDevice> paired = bt.getPairedDevices();
         List<String> items = new ArrayList<>();
-        items.add("Pair New Fire TV (Make Discoverable)");
+        items.add("Scan Nearby Fire TV (Phone se Pair)");
+        items.add("Make Phone Visible (5 min)");
+        items.add("Open Phone Bluetooth Settings");
+        items.add("Refresh HID Service");
         for (BluetoothDevice dev : paired) {
-            String name;
-            try {
-                name = dev.getName();
-                if (name == null || name.isEmpty()) name = dev.getAddress();
-            } catch (SecurityException se) {
-                name = "Paired Device";
-            }
-            items.add("Connect: " + name);
+            items.add("Connect: " + bt.getDeviceName(dev));
         }
         if (bt.isConnected()) {
             items.add("Disconnect Current Device");
         }
-        items.add("Pairing Guide (Kaise Pair Karein)");
+        items.add("Pairing Guide");
 
         String diagTitle = "BT: " + bt.getLocalDeviceName()
                 + " | HID: " + (bt.isAppRegistered() ? "ON" : "NO")
@@ -372,16 +538,29 @@ public class MainActivity extends Activity implements BluetoothHidController.Lis
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         if (which == 0) {
+                            startScanDialog();
+                            return;
+                        }
+                        if (which == 1) {
                             requestDiscoverable();
                             return;
                         }
-                        int pairedEnd = paired.size();
-                        if (which <= pairedEnd) {
-                            bt.connectTo(paired.get(which - 1));
+                        if (which == 2) {
+                            openBluetoothSettings();
                             return;
                         }
-                        int next = pairedEnd + 1;
-                        if (bt.isConnected() && which == next) {
+                        if (which == 3) {
+                            bt.reRegisterHid();
+                            toast("HID refresh ho raha hai...");
+                            return;
+                        }
+                        int base = 4;
+                        int pairedEnd = base + paired.size();
+                        if (which < pairedEnd) {
+                            bt.connectTo(paired.get(which - base));
+                            return;
+                        }
+                        if (bt.isConnected() && which == pairedEnd) {
                             bt.disconnect();
                             return;
                         }
@@ -394,25 +573,76 @@ public class MainActivity extends Activity implements BluetoothHidController.Lis
 
     private void showPairingGuide() {
         String msg =
-                "1. Phone par 'Pair Mode' dabao aur Allow karo.\n" +
-                "   (Phone 2 min ke liye 'Fire TV Remote' naam se visible hoga)\n\n" +
-                "2. Fire TV par jao:\n" +
-                "   Settings -> Controllers & Bluetooth Devices ->\n" +
-                "   Other Bluetooth Devices -> Add Bluetooth Devices\n\n" +
-                "3. List me 'Fire TV Remote' (ya phone ka naam) select karke Pair karo.\n\n" +
-                "Tip: Agar pehle se Fire TV remote band hai, toh ek baar official Amazon Fire TV Wi-Fi app, HDMI-CEC TV remote, ya USB mouse se ye menu khol lo. Ek baar pair hone ke baad bina Wi-Fi ke Bluetooth se chalega!";
+                "1. Option A (Phone se Scan):\n" +
+                "   'Scan TV' dabao -> apna Fire TV / AFT / Amazon device select karke Pair karo.\n\n" +
+                "2. Option B (TV se Search):\n" +
+                "   'Pair' dabao -> Allow -> phone 5 min visible rahega. Fire TV par Settings -> Controllers & Bluetooth Devices -> Other Bluetooth Devices -> Add Bluetooth Devices me '" + bt.getLocalDeviceName() + "' select karo.\n\n" +
+                "3. Agar phir bhi Vis: NO rahe:\n" +
+                "   'Open Phone Bluetooth Settings' khol kar 1 min wahin rakho.";
 
         new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle("Fire TV Bluetooth Setup")
+                .setTitle("Fire TV Bluetooth Setup (v1.2)")
                 .setMessage(msg)
-                .setPositiveButton("Pair Mode ON", new DialogInterface.OnClickListener() {
+                .setPositiveButton("Scan TV", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        requestDiscoverable();
+                        startScanDialog();
                     }
                 })
                 .setNegativeButton("OK", null)
                 .show();
+    }
+
+    private final BroadcastReceiver btReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String action = intent.getAction();
+            if (BluetoothDevice.ACTION_FOUND.equals(action)) {
+                BluetoothDevice device = getDeviceExtra(intent);
+                if (device != null && scanDialog != null && scanDialog.isShowing()) {
+                    boolean isPaired = false;
+                    try {
+                        isPaired = device.getBondState() == BluetoothDevice.BOND_BONDED;
+                    } catch (SecurityException ignored) {
+                    }
+                    addDeviceToScanList(device, isPaired);
+                }
+            } else if (BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)) {
+                if (scanDialog != null && scanDialog.isShowing()) {
+                    int count = foundDevices.size();
+                    scanDialog.setTitle("Devices found: " + count);
+                }
+                setActivity("SCAN DONE (" + foundDevices.size() + ")");
+            } else if (BluetoothAdapter.ACTION_SCAN_MODE_CHANGED.equals(action)) {
+                updateLiveDiag();
+            } else if (BluetoothDevice.ACTION_BOND_STATE_CHANGED.equals(action)) {
+                BluetoothDevice device = getDeviceExtra(intent);
+                int bondState = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR);
+                bt.handleBondStateChanged(device, bondState);
+            }
+        }
+    };
+
+    @SuppressWarnings("deprecation")
+    private BluetoothDevice getDeviceExtra(Intent intent) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
+        }
+        return intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+    }
+
+    private void updateLiveDiag() {
+        String hid = bt.isAppRegistered() ? "ON" : "NO";
+        String vis = bt.isDiscoverable() ? "YES" : "NO";
+        String line = "HID: " + hid + " · Vis: " + vis + " · " + bt.getLocalDeviceName();
+        liveDiag.setText(line);
+        if (bt.isConnected()) {
+            liveDiag.setTextColor(getColor(R.color.status_ok));
+        } else if (bt.isAppRegistered() && bt.isDiscoverable()) {
+            liveDiag.setTextColor(getColor(R.color.accent_amber));
+        } else {
+            liveDiag.setTextColor(getColor(R.color.text_muted));
+        }
     }
 
     private void setDotColor(int colorRes) {
@@ -454,12 +684,13 @@ public class MainActivity extends Activity implements BluetoothHidController.Lis
             setDotColor(R.color.accent_amber);
             statusText.setText("Pair / Connect");
             statusText.setTextColor(getColor(R.color.text_primary));
-            setActivity("READY · PAIR FIRE TV");
+            setActivity("READY · TAP SCAN TV");
         } else {
             setDotColor(R.color.status_off);
             statusText.setText("Pair / Connect");
             statusText.setTextColor(getColor(R.color.text_secondary));
         }
+        updateLiveDiag();
     }
 
     @Override
@@ -468,5 +699,6 @@ public class MainActivity extends Activity implements BluetoothHidController.Lis
         if (isError) {
             setActivity("NOT CONNECTED");
         }
+        updateLiveDiag();
     }
 }
